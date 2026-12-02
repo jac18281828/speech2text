@@ -10,7 +10,7 @@ try:
     from faster_whisper import WhisperModel
 except ImportError as exc:
     raise SystemExit(
-        "Missing dependency 'faster-whisper'. Run ./transcribe.sh --help after setting up the virtualenv."
+        "Missing dependency 'faster-whisper'. Run ./transcribe.sh (or 'uv run transcribe_audio.py') to use the uv-managed environment."
     ) from exc
 
 

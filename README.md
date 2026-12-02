@@ -4,10 +4,13 @@ Minimal local audio transcription helper built on `faster-whisper`.
 
 ## Setup
 
+Requires [uv](https://docs.astral.sh/uv/). The first `./transcribe.sh` run creates `.venv` and installs the locked dependencies; to do it ahead of time:
+
 ```bash
-python3 -m venv .venv
-./.venv/bin/pip install -r requirements.txt
+uv sync
 ```
+
+Dependencies live in `pyproject.toml`; `uv.lock` pins them. Add one with `uv add <package>`.
 
 ## Usage
 
