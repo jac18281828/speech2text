@@ -14,13 +14,27 @@ except ImportError as exc:
     ) from exc
 
 from speakers import find_turns, parse_names, split_by_speaker
+from word_times import WordTimedWhisperModel
+
+# --names transcribes nothing and keeps the .json and .txt in step.
+REJECTED_WITH_NAMES = (
+    "model",
+    "language",
+    "task",
+    "beam_size",
+    "device",
+    "compute_type",
+    "vad_filter",
+    "speakers",
+    "cache_dir",
+    "no_json",
+)
 
 
 def positive_int(value: str) -> int:
-    number = int(value)
-    if number < 1:
-        raise argparse.ArgumentTypeError("must be at least 1")
-    return number
+    if not value.isdecimal() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"expected a whole number above 0, got {value!r}")
+    return int(value)
 
 
 def speaker_names(value: str) -> dict[str, str]:
@@ -85,7 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--names",
         type=speaker_names,
         metavar="1=NAME,2=NAME",
-        help="Name the speakers in a finished transcript .json and rewrite its .txt.",
+        help="Name the speakers in a finished transcript .json and its .txt.",
     )
     parser.add_argument(
         "--cache-dir",
@@ -130,24 +144,68 @@ def render_transcript(document: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_json(path: Path, document: dict) -> None:
-    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+def load_transcript(json_path: Path) -> dict:
+    try:
+        document = json.loads(json_path.read_text(encoding="utf-8"))
+        render_transcript(document)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise SystemExit(f"{json_path} is not a transcript .json") from exc
+    return document
 
 
-def rename_speakers(json_path: Path, names: dict[str, str]) -> None:
-    document = json.loads(json_path.read_text(encoding="utf-8"))
+def name_speakers(document: dict, names: dict[str, str]) -> dict:
     known = {row["speaker"] for row in document["segments"] if "speaker" in row}
     unknown = sorted(names.keys() - known)
     if unknown:
         raise SystemExit(
-            f"{json_path} has no {', '.join(unknown)}; "
+            f"the transcript has no {', '.join(unknown)}; "
             f"it has {', '.join(sorted(known)) or 'no speaker labels'}"
         )
-    document["speaker_names"] = {**document.get("speaker_names", {}), **names}
-    text_path = json_path.with_suffix(".txt")
-    write_json(json_path, document)
-    text_path.write_text(render_transcript(document), encoding="utf-8")
-    print(f"Renamed speakers in {text_path} and {json_path}")
+    return {
+        **document,
+        "speaker_names": {**document.get("speaker_names", {}), **names},
+    }
+
+
+def write_outputs(document: dict, output_prefix: Path, args: argparse.Namespace) -> None:
+    transcript = render_transcript(document)
+    if args.stdout:
+        sys.stdout.write(transcript)
+        return
+
+    output_prefix.parent.mkdir(parents=True, exist_ok=True)
+    text_path = output_prefix.with_name(f"{output_prefix.name}.txt")
+    text_path.write_text(transcript, encoding="utf-8")
+    print(f"Wrote transcript to {text_path}")
+
+    if not args.no_json:
+        json_path = output_prefix.with_name(f"{output_prefix.name}.json")
+        json_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        print(f"Wrote segment JSON to {json_path}")
+
+
+def rename_speakers(
+    json_path: Path, parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    for option in REJECTED_WITH_NAMES:
+        if getattr(args, option) != parser.get_default(option):
+            flag = option.replace("_", "-")
+            parser.error(f"--{flag} cannot be combined with --names")
+
+    document = load_transcript(json_path)
+    renamed = name_speakers(document, args.names)
+    output_prefix = args.output_prefix or json_path.with_suffix("")
+    text_path = output_prefix.with_name(f"{output_prefix.name}.txt")
+    if (
+        not args.stdout
+        and text_path.exists()
+        and text_path.read_text(encoding="utf-8") != render_transcript(document)
+    ):
+        raise SystemExit(
+            f"{text_path} differs from {json_path}, so it may hold hand edits; "
+            "nothing was written. Pass a new --output-prefix to keep both."
+        )
+    write_outputs(renamed, output_prefix, args)
 
 
 def main() -> int:
@@ -159,11 +217,13 @@ def main() -> int:
         parser.error(f"audio file not found: {audio_path}")
 
     is_transcript = audio_path.suffix.lower() == ".json"
-    if is_transcript != (args.names is not None):
-        parser.error("--names takes a finished transcript .json, not audio")
     if args.names is not None:
-        rename_speakers(audio_path, args.names)
+        if not is_transcript:
+            parser.error("--names takes a finished transcript .json, not audio")
+        rename_speakers(audio_path, parser, args)
         return 0
+    if is_transcript:
+        parser.error("a transcript .json needs --names; pass audio to transcribe")
 
     cache_dir = args.cache_dir.expanduser().resolve()
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -176,10 +236,17 @@ def main() -> int:
     turns = []
     if args.speakers is not None:
         turns = find_turns(audio_path, args.speakers, cache_dir)
+        found = len({speaker for _, _, speaker in turns})
         if not turns:
             print("No speech found by voice; lines are unlabeled.", file=sys.stderr)
+        elif found < args.speakers:
+            print(
+                f"Told apart {found} of the {args.speakers} speakers requested.",
+                file=sys.stderr,
+            )
 
-    model = WhisperModel(
+    model_class = WordTimedWhisperModel if turns else WhisperModel
+    model = model_class(
         args.model,
         device=args.device,
         compute_type=args.compute_type,
@@ -192,7 +259,6 @@ def main() -> int:
         language=language,
         vad_filter=args.vad_filter,
         task=args.task,
-        word_timestamps=bool(turns),
     )
 
     segment_rows: list[dict[str, object]] = []
@@ -214,25 +280,7 @@ def main() -> int:
         "language_probability": info.language_probability,
         "segments": segment_rows,
     }
-    transcript = render_transcript(document)
-
-    if args.stdout:
-        sys.stdout.write(transcript)
-        return 0
-
-    output_prefix = choose_output_prefix(audio_path, args.output_prefix)
-    output_prefix.parent.mkdir(parents=True, exist_ok=True)
-
-    text_path = output_prefix.with_name(f"{output_prefix.name}.txt")
-    text_path.write_text(transcript, encoding="utf-8")
-
-    if not args.no_json:
-        json_path = output_prefix.with_name(f"{output_prefix.name}.json")
-        write_json(json_path, document)
-
-    print(f"Wrote transcript to {text_path}")
-    if not args.no_json:
-        print(f"Wrote segment JSON to {json_path}")
+    write_outputs(document, choose_output_prefix(audio_path, args.output_prefix), args)
     return 0
 
 

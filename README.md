@@ -52,11 +52,13 @@ Pass the number of people in the recording to label each line by voice:
 [   15.30 ->    19.85] SPEAKER_2: Happy to be here.
 ```
 
-Speakers are numbered in the order they are first heard. Name them once you know who is who; this takes the `.json`, rewrites the `.txt` beside it (discarding hand edits to the `.txt`) and transcribes nothing:
+Speakers are numbered in the order they are first heard. Name them once you know who is who; this updates the `.json` and the `.txt` beside it and transcribes nothing:
 
 ```bash
 ./transcribe.sh /path/to/call.transcript.json --names "1=John,2=Recruiter"
 ```
+
+If you have edited the `.txt` by hand, `--names` stops rather than overwrite it; pass `--output-prefix` to write a renamed copy instead. `--stdout` prints the renamed transcript and writes nothing.
 
 Labeling runs locally with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). The first run downloads about 50 MB of models to `./.cache/speakers`. Expect mislabeled lines where people talk over each other or say only a word or two.
 

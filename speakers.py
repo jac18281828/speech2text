@@ -120,5 +120,8 @@ def parse_names(value: str) -> dict[str, str]:
         number, name = number.strip(), name.strip()
         if not separator or not number.isdecimal() or not name:
             raise ValueError(f"expected NUMBER=NAME, got {pair!r}")
-        names[f"SPEAKER_{int(number)}"] = name
+        speaker = f"SPEAKER_{int(number)}"
+        if speaker in names:
+            raise ValueError(f"speaker {int(number)} is named twice")
+        names[speaker] = name
     return names
