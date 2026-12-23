@@ -184,27 +184,42 @@ def write_outputs(document: dict, output_prefix: Path, args: argparse.Namespace)
         print(f"Wrote segment JSON to {json_path}")
 
 
+def refuse_overwrite(source: Path, document: dict, output_prefix: Path) -> None:
+    """Exit unless writing to the prefix only updates the source transcript."""
+    text_path = output_prefix.with_name(f"{output_prefix.name}.txt")
+    json_path = output_prefix.with_name(f"{output_prefix.name}.json")
+    if not (json_path.exists() and json_path.samefile(source)):
+        for path in (text_path, json_path):
+            if path.exists():
+                raise SystemExit(
+                    f"{path} already exists; nothing was written. "
+                    "Pass a new --output-prefix."
+                )
+    elif text_path.exists() and text_path.read_bytes() != render_transcript(
+        document
+    ).encode("utf-8"):
+        raise SystemExit(
+            f"{text_path} differs from {source}, so it may hold hand edits; "
+            "nothing was written. Pass a new --output-prefix to keep both."
+        )
+
+
 def rename_speakers(
     json_path: Path, parser: argparse.ArgumentParser, args: argparse.Namespace
 ) -> None:
+    # argparse fills in only missing attributes, so None survives if not typed.
+    unset = argparse.Namespace(**dict.fromkeys(REJECTED_WITH_NAMES))
+    typed = parser.parse_args(namespace=unset)
     for option in REJECTED_WITH_NAMES:
-        if getattr(args, option) != parser.get_default(option):
+        if getattr(typed, option) is not None:
             flag = option.replace("_", "-")
             parser.error(f"--{flag} cannot be combined with --names")
 
     document = load_transcript(json_path)
     renamed = name_speakers(document, args.names)
     output_prefix = args.output_prefix or json_path.with_suffix("")
-    text_path = output_prefix.with_name(f"{output_prefix.name}.txt")
-    if (
-        not args.stdout
-        and text_path.exists()
-        and text_path.read_text(encoding="utf-8") != render_transcript(document)
-    ):
-        raise SystemExit(
-            f"{text_path} differs from {json_path}, so it may hold hand edits; "
-            "nothing was written. Pass a new --output-prefix to keep both."
-        )
+    if not args.stdout:
+        refuse_overwrite(json_path, document, output_prefix)
     write_outputs(renamed, output_prefix, args)
 
 

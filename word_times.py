@@ -29,6 +29,10 @@ class WordTimedWhisperModel(WhisperModel):
             while tokens is not segment.tokens:
                 tokens, words = self._timed.popleft()
             segment.words = [Word(**word) for word in words]
+            # Alignment can hand a word to a neighboring segment, or find none.
+            # Keep the text exact and time the segment as a single word.
+            if "".join(word.word for word in segment.words) != segment.text:
+                segment.words = [Word(segment.start, segment.end, segment.text, 0.0)]
             yield segment
 
     def generate_with_fallback(self, encoder_output, *args, **kwargs):
@@ -39,6 +43,10 @@ class WordTimedWhisperModel(WhisperModel):
         result = super()._split_segments_by_timestamps(
             tokenizer=tokenizer, segment_size=segment_size, **kwargs
         )
+        # The aligner fails on a window of one 10 ms frame.
+        if segment_size < 2:
+            self._timed.extend((segment["tokens"], []) for segment in result[0])
+            return result
         # Alignment rewrites segment times, so it works on copies.
         copies = [dict(segment) for segment in result[0]]
         self._last_speech = self.add_word_timestamps(
