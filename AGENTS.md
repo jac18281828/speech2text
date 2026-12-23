@@ -26,6 +26,7 @@ Chosen model: small.en by default; large-v3 on quality issues
 - Pass the model explicitly with `--model <name>`.
 - For `large-v3`, also pass `--language en` for English audio; the `.en` auto-language shortcut applies only to `*.en` models.
 - Use `--vad-filter` for conversation recordings.
+- To label speakers, pass `--speakers N` with the number of people; ask the user if you do not know it. Name them afterward with `--names "1=NAME,2=NAME"` on the `.json`, and only from evidence in the transcript or from the user.
 - Models download to `./.cache` inside the repo on first use (`small.en` ~0.5 GB, `large-v3` ~3 GB). The first `large-v3` run is slower.
 - When comparing models or re-running, give each run a distinct `--output-prefix` that includes the model name, for example `<audio-stem>.<model>`, so the `small.en` output is not overwritten. The default prefix overwrites a prior run.
 

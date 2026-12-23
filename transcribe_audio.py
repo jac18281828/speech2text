@@ -13,12 +13,32 @@ except ImportError as exc:
         "Missing dependency 'faster-whisper'. Run ./transcribe.sh (or 'uv run transcribe_audio.py') to use the uv-managed environment."
     ) from exc
 
+from speakers import find_turns, parse_names, split_by_speaker
+
+
+def positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
+
+
+def speaker_names(value: str) -> dict[str, str]:
+    try:
+        return parse_names(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Transcribe an audio file with faster-whisper."
     )
-    parser.add_argument("audio_path", type=Path, help="Path to an audio file.")
+    parser.add_argument(
+        "audio_path",
+        type=Path,
+        help="Path to an audio file, or with --names a transcript .json.",
+    )
     parser.add_argument(
         "--model",
         default="small.en",
@@ -56,6 +76,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Enable voice activity detection filtering.",
     )
     parser.add_argument(
+        "--speakers",
+        type=positive_int,
+        metavar="N",
+        help="Label each line with one of N speakers, told apart by voice.",
+    )
+    parser.add_argument(
+        "--names",
+        type=speaker_names,
+        metavar="1=NAME,2=NAME",
+        help="Name the speakers in a finished transcript .json and rewrite its .txt.",
+    )
+    parser.add_argument(
         "--cache-dir",
         type=Path,
         default=Path(__file__).resolve().parent / ".cache",
@@ -85,6 +117,39 @@ def choose_output_prefix(audio_path: Path, output_prefix: Path | None) -> Path:
     return audio_path.with_name(f"{audio_path.stem}.transcript")
 
 
+def render_transcript(document: dict) -> str:
+    lines = [
+        f"# language={document['language']} "
+        f"probability={document['language_probability']:.4f}"
+    ]
+    names = document.get("speaker_names", {})
+    for row in document["segments"]:
+        speaker = row.get("speaker")
+        label = f"{names.get(speaker, speaker)}: " if speaker else ""
+        lines.append(f"[{row['start']:8.2f} -> {row['end']:8.2f}] {label}{row['text']}")
+    return "\n".join(lines) + "\n"
+
+
+def write_json(path: Path, document: dict) -> None:
+    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+
+def rename_speakers(json_path: Path, names: dict[str, str]) -> None:
+    document = json.loads(json_path.read_text(encoding="utf-8"))
+    known = {row["speaker"] for row in document["segments"] if "speaker" in row}
+    unknown = sorted(names.keys() - known)
+    if unknown:
+        raise SystemExit(
+            f"{json_path} has no {', '.join(unknown)}; "
+            f"it has {', '.join(sorted(known)) or 'no speaker labels'}"
+        )
+    document["speaker_names"] = {**document.get("speaker_names", {}), **names}
+    text_path = json_path.with_suffix(".txt")
+    write_json(json_path, document)
+    text_path.write_text(render_transcript(document), encoding="utf-8")
+    print(f"Renamed speakers in {text_path} and {json_path}")
+
+
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
@@ -93,12 +158,26 @@ def main() -> int:
     if not audio_path.exists():
         parser.error(f"audio file not found: {audio_path}")
 
+    is_transcript = audio_path.suffix.lower() == ".json"
+    if is_transcript != (args.names is not None):
+        parser.error("--names takes a finished transcript .json, not audio")
+    if args.names is not None:
+        rename_speakers(audio_path, args.names)
+        return 0
+
     cache_dir = args.cache_dir.expanduser().resolve()
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     language = args.language
     if language is None and args.model.endswith(".en"):
         language = "en"
+
+    # Runs before transcription so a failure surfaces before the longer wait.
+    turns = []
+    if args.speakers is not None:
+        turns = find_turns(audio_path, args.speakers, cache_dir)
+        if not turns:
+            print("No speech found by voice; lines are unlabeled.", file=sys.stderr)
 
     model = WhisperModel(
         args.model,
@@ -113,27 +192,29 @@ def main() -> int:
         language=language,
         vad_filter=args.vad_filter,
         task=args.task,
+        word_timestamps=bool(turns),
     )
 
-    transcript_lines = [
-        f"# language={info.language} probability={info.language_probability:.4f}"
-    ]
     segment_rows: list[dict[str, object]] = []
-
     for segment in segments:
-        text = segment.text.strip()
-        transcript_lines.append(
-            f"[{segment.start:8.2f} -> {segment.end:8.2f}] {text}"
-        )
-        segment_rows.append(
-            {
-                "start": segment.start,
-                "end": segment.end,
-                "text": text,
-            }
-        )
+        if turns and segment.words:
+            words = [(word.start, word.end, word.word) for word in segment.words]
+            segment_rows.extend(split_by_speaker(words, turns))
+        else:
+            segment_rows.append(
+                {
+                    "start": segment.start,
+                    "end": segment.end,
+                    "text": segment.text.strip(),
+                }
+            )
 
-    transcript = "\n".join(transcript_lines) + "\n"
+    document = {
+        "language": info.language,
+        "language_probability": info.language_probability,
+        "segments": segment_rows,
+    }
+    transcript = render_transcript(document)
 
     if args.stdout:
         sys.stdout.write(transcript)
@@ -147,18 +228,7 @@ def main() -> int:
 
     if not args.no_json:
         json_path = output_prefix.with_name(f"{output_prefix.name}.json")
-        json_path.write_text(
-            json.dumps(
-                {
-                    "language": info.language,
-                    "language_probability": info.language_probability,
-                    "segments": segment_rows,
-                },
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
+        write_json(json_path, document)
 
     print(f"Wrote transcript to {text_path}")
     if not args.no_json:

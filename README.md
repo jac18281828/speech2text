@@ -39,6 +39,27 @@ If you want VAD-based silence trimming, add `--vad-filter`.
 
 `--language en` is implied only for `*.en` models; pass it for `large-v3` on English audio.
 
+## Labeling speakers
+
+Pass the number of people in the recording to label each line by voice:
+
+```bash
+./transcribe.sh /path/to/call.mp3 --vad-filter --speakers 2
+```
+
+```
+[   12.40 ->    15.10] SPEAKER_1: Thanks for making the time.
+[   15.30 ->    19.85] SPEAKER_2: Happy to be here.
+```
+
+Speakers are numbered in the order they are first heard. Name them once you know who is who; this takes the `.json`, rewrites the `.txt` beside it (discarding hand edits to the `.txt`) and transcribes nothing:
+
+```bash
+./transcribe.sh /path/to/call.transcript.json --names "1=John,2=Recruiter"
+```
+
+Labeling runs locally with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). The first run downloads about 50 MB of models to `./.cache/speakers`. Expect mislabeled lines where people talk over each other or say only a word or two.
+
 ## Choosing a model
 
 | Model | Role | Approx. size | Speed (30 min of audio, CPU, int8) | Notes |
